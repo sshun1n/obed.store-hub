@@ -193,7 +193,17 @@ def _shipments(sid: str, store: _Store, links: Dict[str, dict]) -> None:
                   number=(item or {}).get("Номер") or link.get("number"))
 
 
-def _transport(sid: str, store: _Store, ours: Set[str]) -> None:
+def _gone(store: _Store, kind: str, seen: Set[str], background: bool) -> None:
+    """Документы дня, которых в списке кабинета больше нет, — удалены там руками.
+    В фоне пустой список ничего не помечает: пустой ответ похож на сбой."""
+    if background and not seen:
+        return
+    for doc in store.rows.values():
+        if doc.kind == kind and doc.saby_id not in seen:
+            doc.state = "Удалён"
+
+
+def _transport(sid: str, store: _Store, ours: Set[str], background: bool = False) -> None:
     """Заказы на перевозку дня и их ЭТрН. Свои — по грузу, накладные — по ORDERS."""
     _step("Смотрю заказы на перевозку")
     # Заказ на перевозку и ЭТрН Самоката у нас записаны (sm_…): груз у них тот же,
@@ -218,6 +228,7 @@ def _transport(sid: str, store: _Store, ours: Set[str]) -> None:
         found = sc.CARGO_RE.search(xml)
         return card, (found.group(1) if found else "")
 
+    _gone(store, "transport", {t["Идентификатор"] for t in transports}, background)
     cards = sc.pmap(read, transports)
     for item, got in zip(transports, cards):
         if isinstance(got, Exception):
@@ -234,6 +245,7 @@ def _transport(sid: str, store: _Store, ours: Set[str]) -> None:
 
     waybills = list(sc.list_documents(sid, sc.TMS_URL, sc.WAYBILL_TYPE, start=store.day, end=store.day))
     todo = [w for w in waybills if w["Идентификатор"] not in foreign_waybills and w["Идентификатор"] not in samokat]
+    _gone(store, "waybill", {w["Идентификатор"] for w in waybills}, background)
     unread = []
     for item in todo:
         cached = store.get(item["Идентификатор"])
@@ -273,7 +285,7 @@ def refresh_day(day: date, serial: Optional[int] = None) -> None:
         commit(db, serial)
         _shipments(sid, store, links)
         commit(db, serial)
-        _transport(sid, store, ours)
+        _transport(sid, store, ours, background=serial is not None)
         commit(db, serial)
     finally:
         db.close()

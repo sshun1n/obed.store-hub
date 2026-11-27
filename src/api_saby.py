@@ -84,6 +84,10 @@ def saby_day(day: date, db: Session = Depends(get_db), user=Depends(auth.get_cur
     by_kind: Dict[str, Dict[str, database.SabyDoc]] = {"order": {}, "shipment": {}, "waybill": {}}
     for d in docs:
         if d.kind in by_kind and d.order_no and d.ours:
+            # Удалённую в кабинете ЭТрН не показываем вовсе: точка снова ждёт накладную.
+            # Удалённый документ не заслоняет живой с тем же номером заказа
+            if d.state == "Удалён" and (d.kind == "waybill" or d.order_no in by_kind[d.kind]):
+                continue
             by_kind[d.kind][d.order_no] = d
     registry = upd_registry.rows_for(db, day, upd_registry.LAVKA_INN)
     free = list(registry)
@@ -137,8 +141,9 @@ def saby_day(day: date, db: Session = Depends(get_db), user=Depends(auth.get_cur
     free += free_old
 
     transport = [{**_doc(d), "party": d.party, "cargo": d.cargo,
-                  "waybills": sum(1 for w in docs if w.kind == "waybill" and w.parent_id == d.saby_id)}
-                 for d in docs if d.kind == "transport" and d.ours]
+                  "waybills": sum(1 for w in docs if w.kind == "waybill" and w.parent_id == d.saby_id
+                                  and w.state != "Удалён")}
+                 for d in docs if d.kind == "transport" and d.ours and d.state != "Удалён"]
     checked = max((d.checked_at for d in docs if not d.kind.startswith("sm_")), default=None)
     ours_transport = next((d for d in sorted(docs, key=lambda x: -x.id)
                            if d.kind == "transport" and d.ours and d.state != "Удалён"), None)
