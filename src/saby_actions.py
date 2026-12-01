@@ -874,11 +874,13 @@ KINDS = {"transport": (sc.TRANSPORT_TYPE, ORDER_ACTIONS, sc.TMS_URL, None),
 def samokat_drafts(db, day: date) -> List[database.SabyDoc]:
     """Черновики реализаций Самоката, созданные приложением: только их и подписываем.
     Чужие (сделанные в кабинете руками) не трогаем — как у Лавки."""
-    ours = {o.order_no for o in db.query(database.SamokatOrder).filter(
+    # По идентификатору реализации, не по номеру заказа: если Самокат прислал на день второй
+    # набор заказов, точка у нас связана с одним номером УР-, а реализация — с другим
+    ours = {o.shipment_id for o in db.query(database.SamokatOrder).filter(
         database.SamokatOrder.delivery_date == day, database.SamokatOrder.shipment_created_by.isnot(None))}
     return [d for d in db.query(database.SabyDoc).filter(
         database.SabyDoc.delivery_date == day, database.SabyDoc.kind == "sm_shipment",
-        database.SabyDoc.state == DRAFT) if d.order_no in ours]
+        database.SabyDoc.state == DRAFT) if d.saby_id in ours]
 
 
 def upd_ready(doc: database.SabyDoc) -> bool:

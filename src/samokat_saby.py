@@ -248,6 +248,7 @@ def refresh_day(day: date, step: Callable = _step, serial: Optional[int] = None)
             linked[_number(item)].point and linked[_number(item)].point.order_address and linked[_number(item)].point.gln))
         store = saby_sync._Store(db, day)
         links: Dict[str, dict] = {}
+        lost = []           # точки, у заказа которых реализации в СБИС нет
         for item, card, xml in orders:
             number = _number(item)
             ours = linked.get(number)
@@ -262,7 +263,13 @@ def refresh_day(day: date, step: Callable = _step, serial: Optional[int] = None)
             if found:
                 links[number] = {**found[-1], "parent": item["Идентификатор"]}
             elif ours is not None and ours.shipment_number:
-                # У заказа в СБИС реализации нет, а у нас записана — её удалили в кабинете
+                lost.append(ours)
+        # У заказа в СБИС реализации нет, а у нас записана — её удалили в кабинете. Но если
+        # Самокат прислал на день второй заказ на ту же точку и реализация у него, не стираем
+        # (иначе пропадает «создана приложением» и «Подписать» не видит черновики)
+        kept = {id(linked.get(number)) for number in links}
+        for ours in lost:
+            if id(ours) not in kept:
                 ours.shipment_id = ours.shipment_number = ours.shipment_state = ours.shipment_created_by = None
         if orders or not background:
             # Заказы этого дня, которых в кабинете больше нет
