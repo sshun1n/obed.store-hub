@@ -268,7 +268,8 @@ def samokat_day(day: date, db: Session = Depends(get_db), user=Depends(auth.get_
             "next_check_at": api_saby._local(transport.next_check_at) if waiting else None},
         "draft_waybills": [d.order_no for d in docs if d.kind == "sm_waybill" and d.state == saby_actions.DRAFT],
         # Черновики реализаций, созданные приложением: их подписывает «Подписать»
-        "draft_shipments": [d.order_no for d in saby_actions.samokat_drafts(db, day)],
+        # номер заказа точки, а не черновика: при втором наборе заказов на день они разные
+        "draft_shipments": [point for _, point in saby_actions.samokat_draft_points(db, day)],
         "unknown_weight": unknown_weight,
         "receiver_problem": receiver_problem,
     }
