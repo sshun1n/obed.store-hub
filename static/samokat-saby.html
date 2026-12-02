@@ -13,6 +13,9 @@
     <style>
         .samokat-files { margin: 6px 0 0; padding-left: 18px; max-height: 220px; overflow-y: auto; }
         .samokat-files summary { cursor: pointer; }
+        .samokat-cancel { display: inline-flex; gap: 8px; margin-left: auto; }
+        .samokat-cancel + .saby-select-toggle { margin-left: 0; }
+        .saby-table tr.is-cancelled td:not(.sel-col):not([data-col="order"]) { opacity: 0.45; }
         .saby-step .saby-soon { font-size: 0.74rem; color: var(--muted); }
     </style>
 </head>
@@ -70,7 +73,7 @@
     <script src="/static/period-picker.js?v=1.19.0"></script>
     <script src="/static/saby-sign.js?v=1.25.0"></script>
     <script src="/static/saby-settings.js?v=1.2.0"></script>
-    <script src="/static/samokat-saby.js?v=1.14.0"></script>
+    <script src="/static/samokat-saby.js?v=1.15.0"></script>
     <div id="hubEnd" hidden></div>
 </body>
 </html>

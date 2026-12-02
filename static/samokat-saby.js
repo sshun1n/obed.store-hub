@@ -72,6 +72,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function orderCell(p) {
+        if (p.cancelled) return `${p.order_no ? link(p.order && p.order.link, esc(p.order_no)) : ''} <span class="st st-bad" title="${esc(`Отметил: ${p.cancelled_by || '—'}. В документы СБИС точка не идёт`)}">Отменён</span>`;
         if (p.order) {
             const approved = p.order.approved
                 ? '<span class="st st-ok" title="Ответ на заказ отправлен">Утверждён</span>' : chip(p.order.state);
@@ -92,13 +93,16 @@ document.addEventListener('DOMContentLoaded', () => {
         const w = p.waybill;
         if (!w) return '<span class="saby-none">—</span>';
         const manual = p.waybill_ours ? '' : '<div class="saby-sub" title="Сделана в кабинете руками, не приложением">из кабинета</div>';
-        return `${link(w.link, `№ ${esc(w.number || '—')}`)} ${chip(w.state)}${manual}`;
+        const other = p.waybill_order ? `<div class="saby-sub"><span class="saby-reg saby-reg-bad" title="Номер заказа в ЭТрН не тот, что у точки. Вторую приложение не создаст">на заказ ${esc(p.waybill_order)}</span></div>` : '';
+        return `${link(w.link, `№ ${esc(w.number || '—')}`)} ${chip(w.state)}${manual}${other}`;
     }
 
     // --- Шаги ---
 
     const CHECK = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.4 6.6 11.3 12.5 4.9" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-    const targets = () => data.points.filter(p => !selecting || selected.has(p.order_no || `#${p.id}`));
+    const active = () => data.points.filter(p => !p.cancelled);   // отменённые в документы не идут
+    const picked = (cancelled) => data.points.filter(p => selecting && selected.has(rowKey(p)) && p.cancelled === cancelled);
+    const targets = () => active().filter(p => !selecting || selected.has(p.order_no || `#${p.id}`));
     const rowKey = (p) => p.order_no || `#${p.id}`;
 
     function stepCard(n, title, state, body, done = false, locked = false) {
@@ -116,7 +120,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const d = data, s = d.stats, admin = d.is_admin;
         const t = targets();
         const sel = selecting ? ` · выбрано ${t.length}` : '';
-        const n = d.points.length;
+        const n = active().length;
 
         // 1. Ответ на заказ: Самокат ждёт его до отгрузки (у Лавки такого шага нет)
         // СБИС отправит ответ на заказ «подтверждён без изменений», как кнопка «Утвердить» в кабинете
@@ -210,13 +214,22 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // --- Таблица ---
 
+    // Кнопки над таблицей, когда точки выбраны: отменить заказы или вернуть отменённые
+    function cancelButtons() {
+        if (!data.is_admin || !selecting) return '';
+        const on = picked(false).length, off = picked(true).length;
+        return `${on ? btn('cancel', `Заказ отменён · ${on}`, { title: 'Не учитывать точки в документах СБИС' }) : ''}${off ? btn('restore', `Вернуть · ${off}`, { title: 'Снова учитывать точки' }) : ''}`;
+    }
+
     function renderTable() {
         const d = data;
         const all = d.points.length && d.points.every(p => selected.has(rowKey(p)));
+        const live = active(), off = d.points.length - live.length;
         return `
         <div class="saby-table-head">
             <h2 class="card-title-small">Точки</h2>
-            <span class="lavka-section-sub">${d.points.length} · ${fmtInt(d.points.reduce((a, p) => a + p.quantity, 0))} шт · ${fmtMoney(d.points.reduce((a, p) => a + p.gross, 0))}</span>
+            <span class="lavka-section-sub">${live.length} · ${fmtInt(live.reduce((a, p) => a + p.quantity, 0))} шт · ${fmtMoney(live.reduce((a, p) => a + p.gross, 0))}${off ? ` · отменено ${off}` : ''}</span>
+            <span class="samokat-cancel" id="cancelActions">${cancelButtons()}</span>
             ${d.is_admin ? `<button type="button" class="saby-select-toggle${selecting ? ' on' : ''}" id="selectToggle" aria-pressed="${selecting}">
                 <span class="saby-select-dot" aria-hidden="true"></span>${selecting ? `Выбрано ${selected.size} · готово` : 'Выбрать точки'}</button>` : ''}
         </div>
@@ -227,7 +240,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     <th>Точка</th><th>Заказ</th><th>Реализация и УПД</th><th>ЭТрН</th>
                 </tr></thead>
                 <tbody>${d.points.map(p => `
-                    <tr class="${selecting && selected.has(rowKey(p)) ? 'is-selected' : ''}" data-order="${esc(rowKey(p))}">
+                    <tr class="${selecting && selected.has(rowKey(p)) ? 'is-selected' : ''}${p.cancelled ? ' is-cancelled' : ''}" data-order="${esc(rowKey(p))}">
                         <td class="sel-col"><span class="sel-box"><input type="checkbox" data-pick="${esc(rowKey(p))}" aria-label="Выбрать точку"${selected.has(rowKey(p)) ? ' checked' : ''}></span></td>
                         <td>
                             <div title="${esc(p.address || '')}">${esc(p.address_short)}</div>
@@ -370,7 +383,26 @@ document.addEventListener('DOMContentLoaded', () => {
     async function act(name) {
         try {
             if (name === 'registry') { el('registryInput').click(); return; }
+            if (name === 'cancel' || name === 'restore') {
+                const points = picked(name === 'restore');
+                const names = points.slice(0, 8).map(p => p.address_short).join('; ') + (points.length > 8 ? ` и ещё ${points.length - 8}` : '');
+                const docs = points.filter(p => p.shipment || p.waybill).length;
+                const ok = await Hub.confirmDialog(name === 'cancel' ? {
+                    title: `Отметить отменёнными: ${points.length}?`,
+                    text: `${names}. Точки не попадут в ответ на заказ, реализации, перевозку и ЭТрН.${docs ? ` У ${docs} уже есть документы в СБИС — они останутся, удалять их нужно в кабинете.` : ''}`,
+                    okText: 'Отметить', danger: true,
+                } : { title: `Вернуть заказы: ${points.length}?`, text: `${names}. Точки снова пойдут в документы СБИС.`, okText: 'Вернуть', danger: false });
+                if (!ok) return;
+                await api('/api/v1/samokat/cancel', { method: 'POST', body: { day: day(), ids: points.map(p => p.id), cancelled: name === 'cancel' } });
+                selecting = false;
+                selected.clear();
+                toast(name === 'cancel' ? `Отменено заказов: ${points.length}` : `Возвращено заказов: ${points.length}`);
+                await load();
+                return;
+            }
             const orders = selecting ? targets().map(p => p.order_no).filter(Boolean) : [];
+            // Пустой список сервер понимает как «все точки дня» — с пустым выбором не идём
+            if (selecting && !orders.length && !['transport-sign', 'transport-check'].includes(name)) { toast('Среди выбранных нет точек для этого шага', 'error'); return; }
             if (name === 'check') { await run('/api/v1/samokat/shipments', { day: day(), dry_run: true, orders }); return; }
             if (name === 'transport-check') {
                 setBusy(true, 'Спрашиваю СБИС');
@@ -423,8 +455,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 // Если СБИС требует подписи ответа — то же окно подписи, что у реализаций
                 const need = (lastResult && lastResult.need_sign) || [];
                 if (need.length) {
-                    const picked = selecting ? need : [];
-                    await SabySign.sign({ day: day(), kind: 'sm_order', orders: picked, title: 'Ответ на заказ',
+                    // Всегда точный список: пустой подписал бы и заказы отменённых точек
+                    await SabySign.sign({ day: day(), kind: 'sm_order', orders: need, title: 'Ответ на заказ',
                         what: `Подпись утвердит заказы и отправит Самокату ответ: ${need.length}.` }).then(async (signed) => {
                         if (signed) { setBusy(true, 'Перечитываю день'); waiting = true; finished = await SabyTask.wait('samokat'); waiting = false; setBusy(false); await load(); }
                     });
@@ -464,7 +496,6 @@ document.addEventListener('DOMContentLoaded', () => {
         if (b && !b.disabled) { act(b.dataset.act); return; }
         if (e.target.closest('#selectToggle')) {
             selecting = !selecting;
-            if (selecting && !selected.size) selected = new Set(data.points.map(rowKey));
             render();
             return;
         }
@@ -486,6 +517,7 @@ document.addEventListener('DOMContentLoaded', () => {
         e.target.checked ? selected.add(pick) : selected.delete(pick);
         e.target.closest('tr').classList.toggle('is-selected', e.target.checked);
         content.querySelector('.saby-steps').outerHTML = renderSteps();
+        el('cancelActions').innerHTML = cancelButtons();
         const toggle = el('selectToggle');
         if (toggle) toggle.lastChild.textContent = `Выбрано ${selected.size} · готово`;
         const all = el('selAll');

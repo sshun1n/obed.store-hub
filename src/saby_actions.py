@@ -882,10 +882,23 @@ def samokat_drafts(db, day: date) -> List[database.SabyDoc]:
 def samokat_draft_points(db, day: date) -> List[Tuple[database.SabyDoc, str]]:
     """Черновик и номер заказа точки у нас: он может отличаться от номера заказа черновика."""
     ours = {o.shipment_id: o.order_no for o in db.query(database.SamokatOrder).filter(
-        database.SamokatOrder.delivery_date == day, database.SamokatOrder.shipment_created_by.isnot(None))}
+        database.SamokatOrder.delivery_date == day, database.SamokatOrder.shipment_created_by.isnot(None),
+        database.SamokatOrder.cancelled_at.is_(None))}
     return [(d, ours[d.saby_id]) for d in db.query(database.SabyDoc).filter(
         database.SabyDoc.delivery_date == day, database.SabyDoc.kind == "sm_shipment",
         database.SabyDoc.state == DRAFT) if d.saby_id in ours]
+
+
+def samokat_draft_waybills(db, day: date) -> List[Tuple[database.SabyDoc, str]]:
+    """Черновики ЭТрН Самоката и номер заказа точки у нас; отменённых точек здесь нет."""
+    from src import samokat_transport as st
+    orders = db.query(database.SamokatOrder).filter(database.SamokatOrder.delivery_date == day).all()
+    docs = db.query(database.SabyDoc).filter(
+        database.SabyDoc.delivery_date == day, database.SabyDoc.kind == "sm_waybill",
+        database.SabyDoc.ours.is_(True), database.SabyDoc.state == DRAFT).all()
+    owners = st.waybill_owners(docs, orders)
+    return [(d, owners[d.saby_id].order_no if d.saby_id in owners else d.order_no) for d in docs
+            if d.saby_id not in owners or owners[d.saby_id].cancelled_at is None]
 
 
 def upd_ready(doc: database.SabyDoc) -> bool:
@@ -905,12 +918,18 @@ def sign_targets(db, day: date, kind: str, numbers: List[str]) -> List[database.
         docs = [d for d in db.query(database.SabyDoc).filter(
             database.SabyDoc.delivery_date == day, database.SabyDoc.kind == "sm_order",
             database.SabyDoc.state != "Удалён") if "ПодтверждениеЗаказа" not in (d.attachments or "")]
+        off = {o.order_no for o in db.query(database.SamokatOrder).filter(
+            database.SamokatOrder.delivery_date == day, database.SamokatOrder.cancelled_at.isnot(None))}
+        docs = [d for d in docs if d.order_no not in off]
         return [d for d in docs if d.order_no in set(numbers)] if numbers else docs
     if kind == "sm_upd":
         # Страница шлёт номера заказов точек — сверяем и с ними, и с номером заказа черновика
         pairs = samokat_draft_points(db, day)
         return [d for d, point in pairs if d.order_no in set(numbers) or point in set(numbers)] if numbers \
             else [d for d, _ in pairs]
+    if kind == "sm_waybill":
+        return [d for d, point in samokat_draft_waybills(db, day)
+                if not numbers or d.order_no in set(numbers) or point in set(numbers)]
     if kind == "upd":
         docs = [d for d in db.query(database.SabyDoc).filter(
             database.SabyDoc.delivery_date == day, database.SabyDoc.kind == "shipment",
@@ -919,7 +938,7 @@ def sign_targets(db, day: date, kind: str, numbers: List[str]) -> List[database.
     query = db.query(database.SabyDoc).filter(database.SabyDoc.delivery_date == day, database.SabyDoc.kind == kind,
                                               database.SabyDoc.ours.is_(True), database.SabyDoc.state == DRAFT)
     docs = query.all()
-    if kind in ("waybill", "sm_waybill") and numbers:
+    if kind == "waybill" and numbers:
         docs = [d for d in docs if d.order_no in set(numbers)]
     return docs
 

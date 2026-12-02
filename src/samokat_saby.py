@@ -26,6 +26,8 @@ import time
 from datetime import date, datetime, timedelta
 from typing import Callable, Dict, List, Optional, Tuple
 
+from sqlalchemy.orm import joinedload
+
 from src import database, samokat_parser, samokat_upd, saby_actions, saby_client as sc, saby_sync, sheet_sync, upd_registry
 from src.api_lavka import short_address
 
@@ -208,14 +210,34 @@ def _link_order(db, day: date, address: str, gln: str, order_no: str, saby_id: s
         point.order_address = address[:400]
     order = (db.query(database.SamokatOrder)
              .filter(database.SamokatOrder.delivery_date == day, database.SamokatOrder.point_id == point.id).first())
-    if order is not None:
+    if order is not None and not order.order_no:
         order.order_no = order_no
         order.saby_order_id = saby_id
     return order
 
 
+def _choose(found: List[Tuple[database.SamokatOrder, str, str, bool]]) -> None:
+    """Какой заказ СБИС считать заказом точки, если Самокат прислал на день несколько наборов:
+    тот, по которому есть реализация, иначе с большим номером (он новее). Раньше номер брался
+    последний прочитанный и менялся при каждом обновлении — отсюда вторые ЭТрН 02.12.2026.
+    found — (точка дня, номер УР-, идентификатор заказа, есть ли реализация)."""
+    best: Dict[int, tuple] = {}
+    for ours, number, saby_id, shipped in found:
+        rank = (shipped, number, saby_id)
+        if ours.id not in best or rank > best[ours.id][0]:
+            best[ours.id] = (rank, ours)
+    for (_, number, saby_id), ours in best.values():
+        ours.order_no, ours.saby_order_id = number, saby_id
+
+
+def _cancelled(db, day: date) -> List[database.SamokatOrder]:
+    return (db.query(database.SamokatOrder).options(joinedload(database.SamokatOrder.point))
+            .filter(database.SamokatOrder.delivery_date == day, database.SamokatOrder.cancelled_at.isnot(None)).all())
+
+
 def _linked(db, day: date) -> Dict[str, database.SamokatOrder]:
-    return {o.order_no: o for o in db.query(database.SamokatOrder)
+    # Точки — сразу: их читают потоки _read_orders, подгружать из потоков через одну сессию нельзя
+    return {o.order_no: o for o in db.query(database.SamokatOrder).options(joinedload(database.SamokatOrder.point))
             .filter(database.SamokatOrder.delivery_date == day, database.SamokatOrder.order_no.isnot(None))}
 
 
@@ -249,6 +271,7 @@ def refresh_day(day: date, step: Callable = _step, serial: Optional[int] = None)
         store = saby_sync._Store(db, day)
         links: Dict[str, dict] = {}
         lost = []           # точки, у заказа которых реализации в СБИС нет
+        candidates = []     # заказы СБИС каждой точки: их бывает несколько
         for item, card, xml in orders:
             number = _number(item)
             ours = linked.get(number)
@@ -260,6 +283,8 @@ def refresh_day(day: date, step: Callable = _step, serial: Optional[int] = None)
             store.put(item["Идентификатор"], ORDER_KIND, item, order_no=number, ours=ours is not None,
                       address=str(item.get("Примечание") or "")[:400] or None, read_at=datetime.utcnow())
             found = sc.consequences(card, sc.SHIPMENT_TYPE)
+            if ours is not None:
+                candidates.append((ours, number, item["Идентификатор"], bool(found)))
             if found:
                 links[number] = {**found[-1], "parent": item["Идентификатор"]}
             elif ours is not None and ours.shipment_number:
@@ -271,6 +296,7 @@ def refresh_day(day: date, step: Callable = _step, serial: Optional[int] = None)
         for ours in lost:
             if id(ours) not in kept:
                 ours.shipment_id = ours.shipment_number = ours.shipment_state = ours.shipment_created_by = None
+        _choose(candidates)
         if orders or not background:
             # Заказы этого дня, которых в кабинете больше нет
             seen = {_number(i) for i, _, _ in orders}
@@ -299,7 +325,7 @@ def refresh_day(day: date, step: Callable = _step, serial: Optional[int] = None)
             doc = store.put(link["id"], SHIPMENT_KIND, item, order_no=number, parent_id=link["parent"],
                             number=(item or {}).get("Номер") or link.get("number"))
             ours = linked.get(number)
-            if ours is not None:
+            if ours is not None and ours.order_no == number:
                 ours.shipment_id = link["id"]
                 ours.shipment_number = doc.number
                 ours.shipment_state = doc.state
@@ -319,10 +345,8 @@ def create_drafts(day: date, user: str, dry_run: bool, only: Optional[List[str]]
         _step("Вход в СБИС")
         sid = sc.login()
         _step("Список заказов Самоката")
-        items = _day_items(sid, day)
-        if only:
-            items = [i for i in items if _number(i) in set(only)]
-        orders = _read_orders(sid, items, day, _step, lambda item: True)
+        # Читаем все заказы дня, даже если выбраны не все точки: у точки может быть второй заказ с реализацией
+        orders = _read_orders(sid, _day_items(sid, day), day, _step, lambda item: True)
         if not orders:
             raise SamokatError(f"В СБИС нет заказов Самоката с поставкой {day.strftime('%d.%m.%Y')}")
         _step("Образец УПД и ящики ЭДО")
@@ -332,18 +356,37 @@ def create_drafts(day: date, user: str, dry_run: bool, only: Optional[List[str]]
         if not receiver or not sender:
             raise SamokatError("СБИС не вернул ящик ЭДО Самоката или наш")
 
-        # Кому делать: у заказа ещё нет реализации
-        todo = []
+        entries, before = [], {}
         for item, card, xml in orders:
-            number = _number(item)
             address, gln, _ = _point_of(xml)
-            ours = _link_order(db, day, address, gln, number, item["Идентификатор"])
+            ours = _link_order(db, day, address, gln, _number(item), item["Идентификатор"])
+            if ours is not None:
+                before.setdefault(ours.id, ours.order_no)      # номер, который видела страница
+            entries.append((item, card, xml, ours, address))
+        shipped = {ours.id for _, card, _, ours, _ in entries if ours is not None and sc.consequences(card, sc.SHIPMENT_TYPE)}
+        _choose([(ours, _number(item), item["Идентификатор"], bool(sc.consequences(card, sc.SHIPMENT_TYPE)))
+                 for item, card, _, ours, _ in entries if ours is not None])
+
+        # Кому делать: у точки ещё нет реализации. Одна точка — одна реализация в день
+        todo = []
+        for item, card, xml, ours, address in entries:
+            number = _number(item)
+            if only and number not in only and (ours is None or before[ours.id] not in only):
+                continue
             label = f"{number} · {short_address(address)}"
+            if ours is not None and ours.cancelled_at is not None:
+                result["skipped"].append(label)
+                _row(number, "skip", "заказ отменён")
+                continue
             if ours is None:
                 result["notes"].append(f"{label}: в заказах из почты такой точки нет — проверьте письмо")
             if sc.consequences(card, sc.SHIPMENT_TYPE):
                 result["skipped"].append(label)        # реализация уже есть — ничего не трогаем
                 _row(number, "skip", "реализация уже есть")
+                continue
+            if ours is not None and (ours.id in shipped or ours.saby_order_id != item["Идентификатор"]):
+                result["skipped"].append(label)        # второй заказ на ту же точку
+                _row(number, "skip", f"у точки заказ {ours.order_no}")
                 continue
             if ours is not None and ours.shipment_number:
                 result["notes"].append(f"{label}: реализации № {ours.shipment_number} в СБИС больше нет — удалена")
@@ -454,6 +497,19 @@ def approve_orders(day: date, only: Optional[List[str]] = None) -> Dict:
     ответ на заказ «подтверждён без изменений». Утверждённые не трогаем. Если переход
     требует подписи — не делаем его сами, а отдаём странице: она откроет окно подписи."""
     result = {"done": [], "errors": {}, "skipped": [], "notes": [], "need_sign": []}
+    db = database.SessionLocal()
+    try:
+        cancelled = _cancelled(db, day)
+        cancelled_numbers = {o.order_no for o in cancelled if o.order_no}
+        cancelled_points = [(o.point.gln, o.point.address) for o in cancelled if o.point]
+    finally:
+        db.close()
+
+    def is_cancelled(card) -> bool:
+        # У отменённой точки может быть второй заказ с другим номером — узнаём её по файлу заказа
+        address, gln, _ = _point_of(sc.xml_attachment(sid, card, "Заказ"))
+        return any(gln == g if gln and g else upd_registry.same_address(a, address) for g, a in cancelled_points)
+
     _step("Вход в СБИС")
     sid = sc.login()
     _step("Список заказов Самоката")
@@ -466,16 +522,27 @@ def approve_orders(day: date, only: Optional[List[str]] = None) -> Dict:
         if APPROVED in sc.attachments(item):
             result["skipped"].append(number)
             _row(number, "skip", "уже утверждён")
+        elif number in cancelled_numbers:
+            result["skipped"].append(number)
+            _row(number, "skip", "заказ отменён")
         else:
             todo.append(item)
     cards = sc.pmap(lambda it: sc.read_card(sid, sc.DOCS_URL, it["Идентификатор"], sc.ORDER_TYPE), todo,
                     lambda i, n: _step(f"Читаю заказы: {i} из {n}", i, n))
+    # Без файла точку не узнать: ошибка чтения — заказ не утверждаем
+    off = (sc.pmap(lambda c: c if isinstance(c, Exception) else is_cancelled(c), cards) if cancelled_points
+           else [False] * len(cards))
     ready = []
-    for item, card in zip(todo, cards):
+    for item, card, skip in zip(todo, cards, off):
         number = _number(item)
-        if isinstance(card, Exception):
-            result["errors"][number] = str(card)
-            _row(number, "error", str(card))
+        problem = next((x for x in (card, skip) if isinstance(x, Exception)), None)
+        if problem is not None:
+            result["errors"][number] = str(problem)
+            _row(number, "error", str(problem))
+            continue
+        if skip:
+            result["skipped"].append(number)
+            _row(number, "skip", "заказ отменён")
             continue
         stage = next((st for st in card.get("Этап") or [] if st.get("Название") == "Утверждение"
                       and st.get("Служебный") != "Да"), None)

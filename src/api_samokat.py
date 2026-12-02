@@ -5,7 +5,7 @@
 на странице зовёт общую. Ответы устроены как у `/lavka/summary` и `/lavka/orders`,
 чтобы страница работала тем же скриптом.
 """
-from datetime import date
+from datetime import date, datetime
 from typing import Dict, List, Optional
 from urllib.parse import quote
 
@@ -16,7 +16,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from src import (api_lavka, api_saby, auth, database, lavka_mail, saby_actions, saby_client, samokat_saby,
-                 samokat_transport, upd_registry)
+                 saby_sync, samokat_transport, upd_registry)
 from src.api_lavka import _money, compare_range, format_range, short_address, sort_key
 from src.api_v1 import product_title
 from src.database import get_db
@@ -200,8 +200,10 @@ def samokat_day(day: date, db: Session = Depends(get_db), user=Depends(auth.get_
     settings = saby_actions.get_settings(db, "samokat")
     weights, unknown_weight = samokat_transport.weights(db, [o for o in rows if o.order_no], settings.bag_weight_kg)
     transport = samokat_transport.our_transport(db, day)
+    waybills = samokat_transport.point_waybills([d for d in docs if d.kind == "sm_waybill"], rows)
     used, points = set(), []
     for o in rows:
+        own_waybill = waybills.get(o.id)
         address = o.point.address if o.point else ""
         shipment = by_kind["sm_shipment"].get(o.order_no or "")
         ship = _doc(shipment)
@@ -226,12 +228,16 @@ def samokat_day(day: date, db: Session = Depends(get_db), user=Depends(auth.get_
             "order": _doc(by_kind["sm_order"].get(o.order_no or "")),
             "shipment": ship,
             # Своя ЭТрН (создана приложением); иначе — сделанная в кабинете руками
-            "waybill": _doc(by_kind["sm_waybill"].get(o.order_no or "") or by_kind["waybill"].get(o.order_no or "")),
-            "waybill_ours": (o.order_no or "") in by_kind["sm_waybill"],
+            "waybill": _doc(own_waybill or by_kind["waybill"].get(o.order_no or "")),
+            "waybill_ours": own_waybill is not None,
+            # ЭТрН точки сделана на другой номер заказа (Самокат прислал второй набор)
+            "waybill_order": own_waybill.order_no if own_waybill is not None and own_waybill.order_no != o.order_no else None,
+            "cancelled": o.cancelled_at is not None, "cancelled_by": o.cancelled_by,
             "weight_kg": float(weights.get(o.order_no, 0)) if o.order_no else 0,
         })
     checked = max((d.checked_at for d in mine), default=None)
-    n = len(points)
+    active = [p for p in points if not p["cancelled"]]     # отменённые не считаем
+    n = len(active)
     waiting = transport is not None and transport in saby_actions.waiting_transports(db)
     try:
         samokat_transport.receiver(db)
@@ -244,16 +250,16 @@ def samokat_day(day: date, db: Session = Depends(get_db), user=Depends(auth.get_
         "checked_at": api_saby._local(checked),
         "registry_rows": len(registry),
         "registry_free": [{"number": r.number, "address": r.address} for r in registry if r.id not in used],
-        "stats": {"points": n, "registry": sum(1 for p in points if p["registry"]),
-                  "orders": sum(1 for p in points if p["order"]),
-                  "linked": sum(1 for p in points if p["order_no"]),
-                  "approved": sum(1 for p in points if p["order"] and p["order"]["approved"]),
-                  "shipments": sum(1 for p in points if p["shipment"]),
-                  "drafts": sum(1 for p in points if p["shipment"] and _draft(p["shipment"]["state"])),
-                  "sent": sum(1 for p in points if p["shipment"] and _sent(p["shipment"]["state"])),
-                  "failed": sum(1 for p in points if p["shipment"] and _failed(p["shipment"]["state"])),
-                  "waybills": sum(1 for p in points if p["waybill"]),
-                  "our_waybills": sum(1 for p in points if p["waybill_ours"])},
+        "stats": {"points": n, "registry": sum(1 for p in active if p["registry"]),
+                  "orders": sum(1 for p in active if p["order"]),
+                  "linked": sum(1 for p in active if p["order_no"]),
+                  "approved": sum(1 for p in active if p["order"] and p["order"]["approved"]),
+                  "shipments": sum(1 for p in active if p["shipment"]),
+                  "drafts": sum(1 for p in active if p["shipment"] and _draft(p["shipment"]["state"])),
+                  "sent": sum(1 for p in active if p["shipment"] and _sent(p["shipment"]["state"])),
+                  "failed": sum(1 for p in active if p["shipment"] and _failed(p["shipment"]["state"])),
+                  "waybills": sum(1 for p in active if p["waybill"]),
+                  "our_waybills": sum(1 for p in active if p["waybill_ours"])},
         "points": points,
         "settings": {"hide_split_shipments": bool(settings.hide_split_shipments),
                      "hide_check": bool(settings.hide_check),
@@ -266,7 +272,7 @@ def samokat_day(day: date, db: Session = Depends(get_db), user=Depends(auth.get_
             **_doc(transport), "party": transport.party, "draft": transport.state == saby_actions.DRAFT,
             "signed_by_carrier": transport.state in saby_client.FINISHED, "waiting": waiting,
             "next_check_at": api_saby._local(transport.next_check_at) if waiting else None},
-        "draft_waybills": [d.order_no for d in docs if d.kind == "sm_waybill" and d.state == saby_actions.DRAFT],
+        "draft_waybills": [point for _, point in saby_actions.samokat_draft_waybills(db, day)],
         # Черновики реализаций, созданные приложением: их подписывает «Подписать»
         # номер заказа точки, а не черновика: при втором наборе заказов на день они разные
         "draft_shipments": [point for _, point in saby_actions.samokat_draft_points(db, day)],
@@ -285,6 +291,29 @@ def samokat_refresh(day: date, user=Depends(auth.get_current_user)):
     return {"started": True}
 
 
+# --- «Заказ отменён» ---
+
+class CancelIn(BaseModel):
+    day: date
+    ids: List[int]               # точки дня (SamokatOrder.id)
+    cancelled: bool = True
+
+
+@router.post("/cancel")
+def samokat_cancel(data: CancelIn, db: Session = Depends(get_db), admin=Depends(auth.admin_only)):
+    """Отметить заказы отменёнными или вернуть. Только у нас: в СБИС ничего не меняется и не удаляется."""
+    if saby_sync.busy():
+        raise HTTPException(status_code=409, detail="Идёт операция с СБИС, дождитесь её окончания")
+    rows = db.query(Order).filter(Order.delivery_date == data.day, Order.id.in_(data.ids)).all() if data.ids else []
+    if not rows:
+        raise HTTPException(status_code=400, detail="Выберите точки")
+    for o in rows:
+        o.cancelled_at = (o.cancelled_at or datetime.utcnow()) if data.cancelled else None
+        o.cancelled_by = (o.cancelled_by or admin.login) if data.cancelled else None
+    db.commit()
+    return {"changed": len(rows)}
+
+
 # --- СБИС: черновики реализаций с УПД ---
 
 class DraftsIn(BaseModel):
@@ -299,7 +328,8 @@ def samokat_shipments(data: DraftsIn, db: Session = Depends(get_db), admin=Depen
     if not saby_client.configured():
         raise HTTPException(status_code=400, detail="Не заданы SABY_LOGIN и SABY_PASSWORD в .env сервера")
     targets = data.orders or [o.order_no for o in db.query(Order)
-                              .filter(Order.delivery_date == data.day, Order.order_no.isnot(None))]
+                              .filter(Order.delivery_date == data.day, Order.order_no.isnot(None),
+                                      Order.cancelled_at.is_(None))]
     if not samokat_saby.start(data.day, admin.login, "check" if data.dry_run else "create",
                               data.orders or None, orders=targets):
         raise HTTPException(status_code=409, detail="Другая операция с СБИС ещё идёт, дождитесь её окончания")
@@ -323,7 +353,8 @@ def samokat_action(data: ActionIn, db: Session = Depends(get_db), admin=Depends(
     if data.action == "transport" and not data.carrier_id:
         raise HTTPException(status_code=400, detail="Выберите перевозчика")
     targets = data.orders or [o.order_no for o in db.query(Order)
-                              .filter(Order.delivery_date == data.day, Order.order_no.isnot(None))]
+                              .filter(Order.delivery_date == data.day, Order.order_no.isnot(None),
+                                      Order.cancelled_at.is_(None))]
     if not samokat_saby.start(data.day, admin.login, data.action, data.orders or None, orders=targets,
                               carrier_id=data.carrier_id):
         raise HTTPException(status_code=409, detail="Другая операция с СБИС ещё идёт, дождитесь её окончания")

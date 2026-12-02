@@ -250,6 +250,10 @@ class SamokatOrder(Base):
     shipment_number = Column(String(30), nullable=True)
     shipment_state = Column(String(100), nullable=True)
     shipment_created_by = Column(String(100), nullable=True)
+    # «Заказ отменён» — отметка админа: по точке в этот день в СБИС ничего не делаем.
+    # На точке и дне, а не на номере УР-: номер меняется, если Самокат пришлёт второй набор заказов
+    cancelled_at = Column(DateTime, nullable=True)
+    cancelled_by = Column(String(100), nullable=True)
     total_quantity = Column(Integer, default=0)
     total_gross = Column(Numeric(12, 2), default=0)
     source_message_id = Column(String(255), nullable=True)

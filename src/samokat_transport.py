@@ -35,7 +35,7 @@ from typing import Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import joinedload
 
-from src import database, saby_actions as sa, saby_client as sc, samokat_saby as ss
+from src import database, saby_actions as sa, saby_client as sc, samokat_parser, samokat_saby as ss, upd_registry
 
 ORDER_RE = re.compile(r"^УР-\d{8}$")
 TRANSPORT_KIND, WAYBILL_KIND = "sm_transport", "sm_waybill"
@@ -71,7 +71,7 @@ def _orders(db, day: date, numbers: List[str]) -> List[database.SamokatOrder]:
             .filter(database.SamokatOrder.delivery_date == day).all())
     if numbers:
         rows = [o for o in rows if o.order_no in set(numbers)]
-    rows = [o for o in rows if o.order_no]
+    rows = [o for o in rows if o.order_no and o.cancelled_at is None]
     if not rows:
         raise TransportError("Нет точек с номером заказа УР- — сначала «Обновить из СБИС»")
     return sorted(rows, key=lambda o: o.point.address if o.point else "")
@@ -109,6 +109,34 @@ def _stop(order: database.SamokatOrder) -> SimpleNamespace:
     """Точка в том виде, который ждут общие сборщики документов Лавки."""
     return SimpleNamespace(order_no=order.order_no,
                            point=SimpleNamespace(address=order.point.address, name=order.point.address))
+
+
+def waybill_owners(docs: List[database.SabyDoc], orders: List[database.SamokatOrder]
+                   ) -> Dict[str, database.SamokatOrder]:
+    """Чья это ЭТрН Самоката (sm_waybill): точка дня — по номеру заказа, иначе по адресу.
+    Одного номера мало: если Самокат прислал второй набор заказов, у точки номер другой."""
+    by_no = {o.order_no: o for o in orders if o.order_no}
+    keys = {samokat_parser.point_key(a): o for o in orders if o.point
+            for a in (o.point.address, o.point.order_address) if a}
+    out = {}
+    for d in docs:
+        order = by_no.get(d.order_no) or keys.get(samokat_parser.point_key(d.address or ""))
+        if order is None and d.address:
+            near = [o for o in orders if o.point and upd_registry.same_address(o.point.address or "", d.address)]
+            order = near[0] if len(near) == 1 else None
+        if order is not None:
+            out[d.saby_id] = order
+    return out
+
+
+def point_waybills(docs: List[database.SabyDoc], orders: List[database.SamokatOrder]) -> Dict[int, database.SabyDoc]:
+    """Живая ЭТрН каждой точки: на её нынешний номер заказа, иначе любая другая."""
+    owners, out = waybill_owners(docs, orders), {}
+    for d in sorted(docs, key=lambda x: x.id):
+        o = owners.get(d.saby_id)
+        if o is not None and d.state != "Удалён" and (o.id not in out or d.order_no == o.order_no):
+            out[o.id] = d
+    return out
 
 
 def our_transport(db, day: date) -> Optional[database.SabyDoc]:
@@ -219,9 +247,20 @@ def create_waybills(day: date, numbers: List[str], user: str, dry_run: bool = Fa
             # и наши, и сделанные в кабинете (их видит общее чтение ЭТрН дня по номеру заказа)
             database.SabyDoc.delivery_date == day, database.SabyDoc.kind.in_((WAYBILL_KIND, "waybill")),
             database.SabyDoc.state != "Удалён") if d.order_no}
+        # Одна ЭТрН на точку в день: ищем и по адресу — номер заказа у точки мог смениться
+        day_orders = (db.query(database.SamokatOrder).options(joinedload(database.SamokatOrder.point))
+                      .filter(database.SamokatOrder.delivery_date == day).all())
+        taken = point_waybills(db.query(database.SabyDoc).filter(
+            database.SabyDoc.delivery_date == day, database.SabyDoc.kind == WAYBILL_KIND).all(), day_orders)
         orders = []
         for o in _orders(db, day, numbers):
             label = f"{o.order_no} · {ss.short_address(o.point.address)}"
+            other = taken.get(o.id)
+            if other is not None and other.order_no != o.order_no:
+                result["skipped"].append(label)
+                result["notes"].append(f"{label}: у точки уже есть ЭТрН № {other.number} на заказ {other.order_no} — вторую не создаю")
+                ss._row(o.order_no, "skip", f"есть ЭТрН № {other.number} на {other.order_no}")
+                continue
             if o.order_no in have:
                 result["skipped"].append(label)
                 ss._row(o.order_no, "skip", "ЭТрН уже есть")
