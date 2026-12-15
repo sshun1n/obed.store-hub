@@ -280,6 +280,27 @@ document.addEventListener('DOMContentLoaded', () => {
             <a class="btn btn-secondary pc-download" href="${barcodeUrl(product, true)}">Скачать PNG для этикетки</a>`;
     }
 
+    // Тумблер Самоката: исключённая позиция не входит в штуки и сумму на странице заказов
+    function renderSamokatCounted(product) {
+        if (cardIsNew || cardEditing) return '';
+        const counted = !product.samokat_excluded;
+        const hint = counted
+            ? 'Входит в штуки и сумму на странице заказов.'
+            : 'Не входит в штуки и сумму на странице заказов. В заказе и документах СБИС остаётся.';
+        return `
+            <div class="pc-side-block">
+                <h3 class="pc-side-title">Самокат</h3>
+                <label class="pc-switch-row">
+                    <span>Учитывать в расчётах</span>
+                    <span class="switch">
+                        <input type="checkbox" id="pcSamokatCounted" role="switch" ${counted ? 'checked' : ''} ${isAdmin ? '' : 'disabled'}>
+                        <span class="switch-track"></span>
+                    </span>
+                </label>
+                <span class="field-hint" id="pcSamokatHint">${hint}</span>
+            </div>`;
+    }
+
     function renderBarcodeEdit() {
         return `
             <div class="form-group">
@@ -432,6 +453,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 <aside class="pc-side">
                     <h3 class="pc-side-title">Штрих-код</h3>
                     ${cardEditing ? renderBarcodeEdit() : renderBarcodeView(product)}
+                    ${renderSamokatCounted(product)}
                 </aside>
             </div>
             ${cardEditing ? `
@@ -645,6 +667,23 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    async function setSamokatCounted(input) {
+        const counted = input.checked;
+        input.disabled = true;
+        try {
+            const updated = await api(`/api/v1/products/${cardProduct.id}/samokat-counted`, { method: 'PUT', body: { counted } });
+            const idx = allProducts.findIndex(p => p.id === updated.id);
+            if (idx !== -1) allProducts[idx] = updated;
+            cardProduct = updated;
+            renderCard();
+            toast(counted ? 'Самокат: позиция снова в расчётах' : 'Самокат: позиция не учитывается в расчётах');
+        } catch (err) {
+            toast(err.message, 'error');
+            input.checked = !counted;
+            input.disabled = false;
+        }
+    }
+
     async function generateBarcode() {
         const input = document.getElementById('pcBarcode');
         if (input.value.trim()) {
@@ -775,6 +814,10 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     // Калорийность пересчитывается прямо при вводе
+    productCard.addEventListener('change', (e) => {
+        if (e.target.id === 'pcSamokatCounted') setSamokatCounted(e.target);
+    });
+
     productCard.addEventListener('input', (e) => {
         if (!['pcProtein', 'pcFat', 'pcCarbs'].includes(e.target.id)) return;
         readDraftFields();

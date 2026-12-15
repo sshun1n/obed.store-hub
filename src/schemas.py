@@ -38,6 +38,7 @@ class Product(ProductBase):
     created_at: Optional[datetime] = None
     created_by: Optional[str] = None
     is_hidden: bool = False
+    samokat_excluded: bool = False
     categories: List[Category] = []
 
     @computed_field
@@ -61,7 +62,7 @@ class Product(ProductBase):
             result.append("КБЖУ")
         return result
 
-    @field_validator('is_hidden', mode='before')
+    @field_validator('is_hidden', 'samokat_excluded', mode='before')
     @classmethod
     def _null_hidden(cls, v):
         return bool(v)
@@ -91,6 +92,9 @@ class ProductCreate(ProductFields):
 
 class ProductHidden(BaseModel):
     hidden: bool
+
+class ProductSamokatCounted(BaseModel):
+    counted: bool
 
 # --- СХЕМЫ ПОЧТЫ ЛАВКИ ---
 

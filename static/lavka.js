@@ -147,8 +147,8 @@ document.addEventListener('DOMContentLoaded', () => {
             <table class="lavka-lines">
                 <thead><tr><th>Товар</th><th>Штрих-код</th><th class="num">Штук</th><th class="num">Цена с НДС</th><th class="num">Сумма с НДС</th></tr></thead>
                 <tbody>${order.lines.map(l => `
-                    <tr>
-                        <td>${esc(l.name)}</td>
+                    <tr${l.excluded ? ' class="row-excluded"' : ''}>
+                        <td>${esc(l.name)}${l.excluded ? ` ${excludedBadge}` : ''}</td>
                         <td class="mono-cell">${esc(l.barcode)}</td>
                         <td class="num"><b>${fmtInt(l.quantity)}</b></td>
                         <td class="num">${fmtMoney(l.price_gross)}</td>
@@ -180,8 +180,8 @@ document.addEventListener('DOMContentLoaded', () => {
                             <div class="cell-sub">${o.address_short && o.point ? `${esc(o.point)} · ` : ''}${esc(o.order_no)}${o.revised ? ' · <span class="badge badge-muted">исправлен</span>' : ''}</div>
                         </td>
                         <td class="num">${o.positions}</td>
-                        <td class="num"><b>${fmtInt(o.quantity)}</b></td>
-                        <td class="num">${fmtMoney(o.gross)}</td>
+                        <td class="num"><b>${fmtInt(o.quantity)}</b>${allSub(o.quantity_all, o.quantity, fmtInt)}</td>
+                        <td class="num">${fmtMoney(o.gross)}${allSub(o.gross_all, o.gross, fmtMoney)}</td>
                         <td class="lavka-chev-col"><span class="lavka-chev" aria-hidden="true">›</span></td>
                     </tr>
                     <tr class="lavka-order-detail" data-detail="${o.id}">
@@ -219,6 +219,17 @@ document.addEventListener('DOMContentLoaded', () => {
         return `<span class="delta ${cls}">${arrow} ${Math.abs(Math.round(pct))} %</span> <span class="delta-was">было ${wasText}</span>`;
     }
 
+    function setAllNote(id, all, counted, fmt) {
+        const note = el(id);
+        if (!note) return;
+        const show = all != null && Math.abs(all - counted) > 0.004;
+        note.hidden = !show;
+        note.textContent = show ? `всего с неучтёнными: ${fmt(all)}` : '';
+    }
+
+    // Позиция, выключенная в карточке товара («Учитывать в расчётах»)
+    const excludedBadge = '<span class="badge badge-muted" title="В карточке товара выключено «Учитывать в расчётах»: в штуки и сумму не входит">не в расчёте</span>';
+
     function renderStats() {
         const t = current.totals;
         const c = current.compare.totals;
@@ -227,6 +238,10 @@ document.addEventListener('DOMContentLoaded', () => {
         el('statPoints').textContent = fmtInt(t.points);
         el('statQty').textContent = fmtInt(t.quantity);
         el('statGross').textContent = fmtMoney(t.gross);
+        // Самокат: позиции с выключенным «Учитывать в расчётах» в основную цифру не входят,
+        // полная — мелко под ней. У Лавки этих полей нет, подписей тоже
+        setAllNote('allQty', t.quantity_all, t.quantity, fmtInt);
+        setAllNote('allGross', t.gross_all, t.gross, fmtMoney);
         el('dOrders').innerHTML = delta(t.orders, c.orders);
         el('dPoints').innerHTML = delta(t.points, c.points);
         el('dQty').innerHTML = delta(t.quantity, c.quantity);
@@ -234,6 +249,12 @@ document.addEventListener('DOMContentLoaded', () => {
         const cmp = el('compareLabel');
         cmp.hidden = false;
         cmp.textContent = `Сравнение: ${current.compare.label}.`;
+    }
+
+    // Полный итог мелкой строкой под учтённым, если они различаются
+    function allSub(all, counted, fmt) {
+        if (all == null || Math.abs(all - counted) <= 0.004) return '';
+        return `<div class="cell-sub" title="Вместе с позициями, которые не учитываются в расчётах">всего ${fmt(all)}</div>`;
     }
 
     function plural(n, one, few, many) {
@@ -261,7 +282,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function nameCell(item) {
         if (item.product) {
-            return `<div>${esc(item.name)}</div><div class="cell-sub">в справочнике: ${esc(item.product.title)}</div>`;
+            return `<div>${esc(item.name)}</div><div class="cell-sub">${item.excluded ? `${excludedBadge} ` : ''}в справочнике: ${esc(item.product.title)}</div>`;
         }
         const link = isAdmin
             ? ` <button type="button" class="btn btn-secondary btn-sm lavka-link-btn" data-act="link" data-barcode="${esc(item.barcode)}">Связать</button>`
@@ -298,7 +319,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     <th class="num" title="${esc(current.compare.label)}">Было</th><th class="num">Изменение</th><th class="num">Сумма с НДС</th>
                 </tr></thead>
                 <tbody>${current.items.map(item => `
-                    <tr>
+                    <tr${item.excluded ? ' class="row-excluded"' : ''}>
                         <td>${nameCell(item)}</td>
                         <td class="mono-cell">${esc(item.barcode)}</td>
                         <td class="num">${item.points}</td>
@@ -310,10 +331,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 </tbody>
                 <tfoot><tr>
                     <td colspan="3">Итого · позиций ${current.items.length}</td>
-                    <td class="num"><b>${fmtInt(t.quantity)}</b></td>
+                    <td class="num"><b>${fmtInt(t.quantity)}</b>${allSub(t.quantity_all, t.quantity, fmtInt)}</td>
                     <td class="num text-muted">${c.quantity ? fmtInt(c.quantity) : '—'}</td>
                     <td class="num">${c.quantity ? pctBadge(t.quantity, c.quantity) : ''}</td>
-                    <td class="num">${fmtMoney(t.gross)}</td>
+                    <td class="num">${fmtMoney(t.gross)}${allSub(t.gross_all, t.gross, fmtMoney)}</td>
                 </tr></tfoot>
             </table>
         </div>`;
@@ -329,7 +350,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const label = p.start === p.end
             ? `${cfg.brand} ${short(a)}.${String(a.getFullYear()).slice(2)}`
             : `${cfg.brand} ${short(a)}–${short(b)}.${String(b.getFullYear()).slice(2)}`;
-        LavkaSheet.open({ start: p.start, end: p.end, label, quantity: fmtInt(current.totals.quantity), api: cfg.api });
+        LavkaSheet.open({ start: p.start, end: p.end, label, quantity: fmtInt(current.totals.quantity_all ?? current.totals.quantity), api: cfg.api });
     });
 
     // --- Привязка штрих-кода Лавки к товару (админ) ---

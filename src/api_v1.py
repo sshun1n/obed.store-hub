@@ -210,6 +210,17 @@ def set_product_hidden(product_id: int, data: schemas.ProductHidden, db: Session
     db.refresh(product)
     return product
 
+# Тумблер «Учитывать в расчётах Самоката»: меняет только цифры страницы заказов
+@router.put("/products/{product_id}/samokat-counted", response_model=schemas.Product, tags=["Продукты"])
+def set_product_samokat_counted(product_id: int, data: schemas.ProductSamokatCounted, db: Session = Depends(get_db), admin: schemas.User = Depends(auth.admin_only)):
+    product = crud.get_product(db, product_id)
+    if not product:
+        raise HTTPException(status_code=404, detail="Продукт не найден")
+    product.samokat_excluded = not data.counted
+    db.commit()
+    db.refresh(product)
+    return product
+
 @router.delete("/products/{product_id}", tags=["Продукты"])
 def delete_product(product_id: int, db: Session = Depends(get_db), admin: schemas.User = Depends(auth.admin_only)):
     if not crud.delete_product(db, product_id):

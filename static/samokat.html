@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/style.css?v=1.29.2">
+    <link rel="stylesheet" href="/static/style.css?v=1.29.3">
     <link rel="expect" href="#hubEnd" blocking="render">
 </head>
 <body>
@@ -45,8 +45,8 @@
         <div class="stats-grid lavka-stats" id="stats" hidden>
             <div class="stat-card"><span class="stat-label">Заказов</span><span class="stat-value" id="statOrders">—</span><span class="stat-delta" id="dOrders"></span></div>
             <div class="stat-card"><span class="stat-label">Точек</span><span class="stat-value" id="statPoints">—</span><span class="stat-delta" id="dPoints"></span></div>
-            <div class="stat-card"><span class="stat-label">Штук</span><span class="stat-value" id="statQty">—</span><span class="stat-delta" id="dQty"></span></div>
-            <div class="stat-card"><span class="stat-label">Сумма с НДС</span><span class="stat-value" id="statGross">—</span><span class="stat-delta" id="dGross"></span></div>
+            <div class="stat-card"><span class="stat-label">Штук</span><span class="stat-value" id="statQty">—</span><span class="stat-note" id="allQty" hidden></span><span class="stat-delta" id="dQty"></span></div>
+            <div class="stat-card"><span class="stat-label">Сумма с НДС</span><span class="stat-value" id="statGross">—</span><span class="stat-note" id="allGross" hidden></span><span class="stat-delta" id="dGross"></span></div>
         </div>
         <p class="lavka-compare" id="compareLabel" hidden></p>
 
@@ -113,7 +113,7 @@
             revisedText: 'Самокат прислал исправленный заказ на этот день, точек',
         };
     </script>
-    <script src="/static/lavka.js?v=1.18.0"></script>
+    <script src="/static/lavka.js?v=1.19.0"></script>
     <div id="hubEnd" hidden></div>
 </body>
 </html>

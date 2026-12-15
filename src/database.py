@@ -75,6 +75,9 @@ class Product(Base):
     # Скрытый товар не показывается в справочнике, но остаётся в базе:
     # синхронизация не создаст его заново, штрих-код и КБЖУ сохраняются
     is_hidden = Column(Boolean, default=False, nullable=True)
+    # Тумблер «Учитывать в расчётах» для Самоката: исключённая позиция остаётся в заказе
+    # и документах СБИС, но не входит в штуки и сумму на странице заказов. Пусто — учитывается
+    samokat_excluded = Column(Boolean, default=False, nullable=True)
 
     categories = relationship("Category", secondary="product_category_map", back_populates="products")
 

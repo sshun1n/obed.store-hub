@@ -50,13 +50,31 @@ def samokat_dates(db: Session = Depends(get_db), user=Depends(auth.get_current_u
     return [{"date": d.isoformat(), "orders": n, "quantity": int(q or 0)} for d, n, q in rows]
 
 
-def _totals(db: Session, start: date, end: date) -> Dict:
-    row = (db.query(func.count(func.distinct(Order.id)), func.count(func.distinct(Order.point_id)),
-                    func.count(func.distinct(Line.barcode)), func.coalesce(func.sum(Line.quantity), 0),
-                    func.coalesce(func.sum(Line.sum_gross), 0))
-           .join(Line, Line.order_id == Order.id)
-           .filter(Order.delivery_date.between(start, end)).one())
-    return {"orders": row[0], "points": row[1], "items": row[2], "quantity": int(row[3] or 0), "gross": _money(row[4])}
+def _excluded_barcodes(db: Session) -> set:
+    """Штрих-коды товаров, у которых в карточке выключено «Учитывать в расчётах» Самоката."""
+    rows = db.query(database.Product.barcode).filter(database.Product.samokat_excluded.is_(True),
+                                                     database.Product.barcode.isnot(None))
+    return {b for (b,) in rows}
+
+
+def _totals(db: Session, start: date, end: date, excluded: set) -> Dict:
+    """Итоги периода. Заказы и точки — все; штуки и сумма — без исключённых позиций,
+    полные — в quantity_all и gross_all (страница пишет их мелко под основной цифрой)."""
+    def query():
+        return (db.query(func.count(func.distinct(Order.id)), func.count(func.distinct(Order.point_id)),
+                         func.count(func.distinct(Line.barcode)), func.coalesce(func.sum(Line.quantity), 0),
+                         func.coalesce(func.sum(Line.sum_gross), 0))
+                .join(Line, Line.order_id == Order.id)
+                .filter(Order.delivery_date.between(start, end)))
+    row = query().one()
+    skip_qty, skip_gross = 0, 0
+    if excluded:
+        skip = query().filter(Line.barcode.in_(excluded)).one()
+        skip_qty, skip_gross = skip[3] or 0, skip[4] or 0
+    quantity_all, gross_all = int(row[3] or 0), _money(row[4])
+    return {"orders": row[0], "points": row[1], "items": row[2],
+            "quantity": quantity_all - int(skip_qty), "gross": _money(gross_all - _money(skip_gross)),
+            "quantity_all": quantity_all, "gross_all": gross_all}
 
 
 def _items(db: Session, start: date, end: date) -> List[Dict]:
@@ -75,6 +93,7 @@ def samokat_summary(start: date, end: date, db: Session = Depends(get_db), user=
     last = db.query(func.max(Order.delivery_date)).scalar()
     cmp_from, cmp_to, cmp_label = compare_range(start, end, last)
 
+    excluded = _excluded_barcodes(db)
     items = _items(db, start, end)
     previous = {i["barcode"]: i["quantity"] for i in _items(db, cmp_from, cmp_to)}
     codes = {i["barcode"] for i in items if i["barcode"]}
@@ -87,6 +106,7 @@ def samokat_summary(start: date, end: date, db: Session = Depends(get_db), user=
         item["was"] = was
         item["delta"] = round((item["quantity"] - was) / was * 100, 1) if was else None
         item["product"] = products.get(item["barcode"])
+        item["excluded"] = item["barcode"] in excluded
     items.sort(key=lambda i: sort_key(i["name"], i["quantity"]))
 
     revised = (db.query(func.count(Order.id))
@@ -94,8 +114,8 @@ def samokat_summary(start: date, end: date, db: Session = Depends(get_db), user=
     return {
         "start": start.isoformat(), "end": end.isoformat(), "label": format_range(start, end),
         "compare": {"start": cmp_from.isoformat(), "end": cmp_to.isoformat(), "label": cmp_label,
-                    "totals": _totals(db, cmp_from, cmp_to)},
-        "totals": _totals(db, start, end),
+                    "totals": _totals(db, cmp_from, cmp_to, excluded)},
+        "totals": _totals(db, start, end, excluded),
         "unmatched": sum(1 for i in items if not i["product"]),
         "revised": revised,
         "items": items,
@@ -114,18 +134,25 @@ def samokat_orders(start: date, end: date, db: Session = Depends(get_db), user=D
     start, end = _check_range(start, end)
     rows = (db.query(Order).options(joinedload(Order.point), selectinload(Order.lines))
             .filter(Order.delivery_date.between(start, end)).all())
+    excluded = _excluded_barcodes(db)
     result = []
     for o in rows:
         lines = sorted(o.lines, key=lambda l: sort_key(l.name, l.quantity))
         address = o.point.address if o.point else ""
+        skip = [l for l in lines if l.barcode in excluded]
+        quantity_all, gross_all = int(o.total_quantity or 0), _money(o.total_gross)
         result.append({
             "id": o.id, "order_no": " · ".join(x for x in (o.order_no, _shipment_text(o)) if x),
             "delivery_date": o.delivery_date.isoformat(),
             "point": "", "address": address, "address_short": short_address(address),
-            "positions": len(lines), "quantity": int(o.total_quantity or 0), "gross": _money(o.total_gross),
+            "positions": len(lines),
+            "quantity": quantity_all - int(sum(l.quantity or 0 for l in skip)),
+            "gross": _money(gross_all - sum(_money(l.sum_gross) for l in skip)),
+            "quantity_all": quantity_all, "gross_all": gross_all,
             "revised": o.revised_at is not None,
             "lines": [{"barcode": l.barcode, "name": l.name, "quantity": l.quantity,
-                       "price_gross": _money(l.price_gross), "gross": _money(l.sum_gross)} for l in lines],
+                       "price_gross": _money(l.price_gross), "gross": _money(l.sum_gross),
+                       "excluded": l.barcode in excluded} for l in lines],
         })
     result.sort(key=lambda r: (r["delivery_date"], r["address_short"].lower()))
     return result
