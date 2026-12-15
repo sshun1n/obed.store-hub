@@ -1901,7 +1901,7 @@ textarea.styled-text-input { resize: vertical; min-height: 64px; line-height: 1.
 .delta-down { color: var(--red); }
 .delta-flat { color: var(--muted); font-weight: 500; }
 .delta-was { color: var(--muted); font-size: 0.72rem; }
-.stat-note { margin-top: -2px; font-family: var(--mono); font-size: 0.7rem; color: var(--muted); white-space: nowrap; }
+.stat-note { margin-top: -2px; font-family: var(--mono); font-size: 0.7rem; line-height: 1.35; color: var(--muted); }
 .stat-note[hidden] { display: none; }
 /* Позиция Самоката, выключенная в карточке товара: видна, но в итоги не входит */
 tr.row-excluded td { color: var(--muted); }
