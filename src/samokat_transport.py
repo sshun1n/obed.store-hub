@@ -71,7 +71,11 @@ def _orders(db, day: date, numbers: List[str]) -> List[database.SamokatOrder]:
             .filter(database.SamokatOrder.delivery_date == day).all())
     if numbers:
         rows = [o for o in rows if o.order_no in set(numbers)]
-    rows = [o for o in rows if o.order_no and o.cancelled_at is None]
+    # Отклонённый заказ (других у точки нет) не везём
+    off = {d.order_no for d in db.query(database.SabyDoc).filter(
+        database.SabyDoc.delivery_date == day, database.SabyDoc.kind == ss.ORDER_KIND)
+        if ss.rejected(d.state, (d.attachments or "").split(","))}
+    rows = [o for o in rows if o.order_no and o.cancelled_at is None and o.order_no not in off]
     if not rows:
         raise TransportError("Нет точек с номером заказа УР- — сначала «Обновить из СБИС»")
     return sorted(rows, key=lambda o: o.point.address if o.point else "")

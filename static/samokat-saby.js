@@ -74,7 +74,9 @@ document.addEventListener('DOMContentLoaded', () => {
     function orderCell(p) {
         if (p.cancelled) return `${p.order_no ? link(p.order && p.order.link, esc(p.order_no)) : ''} <span class="st st-bad" title="${esc(`Отметил: ${p.cancelled_by || '—'}. В документы СБИС точка не идёт`)}">Отменён</span>`;
         if (p.order) {
-            const approved = p.order.approved
+            const approved = p.order.rejected
+                ? '<span class="st st-bad" title="Заказ отклонён в кабинете, другого заказа на эту точку нет. В документы СБИС точка не идёт">Отклонён</span>'
+                : p.order.approved
                 ? '<span class="st st-ok" title="Ответ на заказ отправлен">Утверждён</span>' : chip(p.order.state);
             return `${link(p.order.link, esc(p.order_no))} ${approved}`;
         }
@@ -124,7 +126,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // 1. Ответ на заказ: Самокат ждёт его до отгрузки (у Лавки такого шага нет)
         // СБИС отправит ответ на заказ «подтверждён без изменений», как кнопка «Утвердить» в кабинете
-        const toApprove = t.filter(p => p.order && !p.order.approved);
+        const toApprove = t.filter(p => p.order && !p.order.approved && !p.order.rejected);
         const step1 = stepCard(1, 'Ответ на заказ',
             `Утверждено ${s.approved} из ${n}${s.orders < n ? ` · в кабинете найдено ${s.orders}` : ''}${sel}`,
             admin && toApprove.length ? btn('approve', 'Утвердить', { primary: true, title: 'Ответ на заказ «подтверждён без изменений» — Самокату' }) : '',
@@ -444,7 +446,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (name === 'waybill-sign') { await sign('sm_waybill'); return; }
             if (name === 'ship-sign') { await sign('sm_upd'); return; }
             if (name === 'approve') {
-                const count = targets().filter(p => p.order && !p.order.approved).length;
+                const count = targets().filter(p => p.order && !p.order.approved && !p.order.rejected).length;
                 const ok = await Hub.confirmDialog({
                     title: 'Утвердить заказы?',
                     text: `Самокату уйдёт ответ на заказ «подтверждён без изменений», заказов: ${count}. Утверждённые не трогаю.`,

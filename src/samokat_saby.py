@@ -216,17 +216,27 @@ def _link_order(db, day: date, address: str, gln: str, order_no: str, saby_id: s
     return order
 
 
-def _choose(found: List[Tuple[database.SamokatOrder, str, str, bool]]) -> None:
+def rejected(state: Optional[str], kinds) -> bool:
+    """Заказ отклонён нами. Ответ на заказ (ПодтверждениеЗаказа) СБИС кладёт и при отказе, поэтому
+    одного вложения мало: у отклонённого состояние «Выполнение завершено с проблемами»."""
+    return APPROVED in kinds and "с проблемами" in (state or "").lower()
+
+
+def _alive(item: dict) -> bool:
+    return not rejected(sc.state(item), sc.attachments(item))
+
+
+def _choose(found: List[Tuple[database.SamokatOrder, str, str, bool, bool]]) -> None:
     """Какой заказ СБИС считать заказом точки, если Самокат прислал на день несколько наборов:
-    тот, по которому есть реализация, иначе с большим номером (он новее). Раньше номер брался
+    тот, по которому есть реализация, иначе не отклонённый, иначе с большим номером (он новее). Раньше номер брался
     последний прочитанный и менялся при каждом обновлении — отсюда вторые ЭТрН 02.12.2026.
-    found — (точка дня, номер УР-, идентификатор заказа, есть ли реализация)."""
+    found — (точка дня, номер УР-, идентификатор заказа, есть ли реализация, не отклонён ли)."""
     best: Dict[int, tuple] = {}
-    for ours, number, saby_id, shipped in found:
-        rank = (shipped, number, saby_id)
+    for ours, number, saby_id, shipped, alive in found:
+        rank = (shipped, alive, number, saby_id)
         if ours.id not in best or rank > best[ours.id][0]:
             best[ours.id] = (rank, ours)
-    for (_, number, saby_id), ours in best.values():
+    for (_, _, number, saby_id), ours in best.values():
         ours.order_no, ours.saby_order_id = number, saby_id
 
 
@@ -284,7 +294,7 @@ def refresh_day(day: date, step: Callable = _step, serial: Optional[int] = None)
                       address=str(item.get("Примечание") or "")[:400] or None, read_at=datetime.utcnow())
             found = sc.consequences(card, sc.SHIPMENT_TYPE)
             if ours is not None:
-                candidates.append((ours, number, item["Идентификатор"], bool(found)))
+                candidates.append((ours, number, item["Идентификатор"], bool(found), _alive(item)))
             if found:
                 links[number] = {**found[-1], "parent": item["Идентификатор"]}
             elif ours is not None and ours.shipment_number:
@@ -364,7 +374,7 @@ def create_drafts(day: date, user: str, dry_run: bool, only: Optional[List[str]]
                 before.setdefault(ours.id, ours.order_no)      # номер, который видела страница
             entries.append((item, card, xml, ours, address))
         shipped = {ours.id for _, card, _, ours, _ in entries if ours is not None and sc.consequences(card, sc.SHIPMENT_TYPE)}
-        _choose([(ours, _number(item), item["Идентификатор"], bool(sc.consequences(card, sc.SHIPMENT_TYPE)))
+        _choose([(ours, _number(item), item["Идентификатор"], bool(sc.consequences(card, sc.SHIPMENT_TYPE)), _alive(item))
                  for item, card, _, ours, _ in entries if ours is not None])
 
         # Кому делать: у точки ещё нет реализации. Одна точка — одна реализация в день
@@ -377,6 +387,10 @@ def create_drafts(day: date, user: str, dry_run: bool, only: Optional[List[str]]
             if ours is not None and ours.cancelled_at is not None:
                 result["skipped"].append(label)
                 _row(number, "skip", "заказ отменён")
+                continue
+            if not _alive(item):
+                result["skipped"].append(label)
+                _row(number, "skip", "заказ отклонён")
                 continue
             if ours is None:
                 result["notes"].append(f"{label}: в заказах из почты такой точки нет — проверьте письмо")
@@ -521,7 +535,7 @@ def approve_orders(day: date, only: Optional[List[str]] = None) -> Dict:
         number = _number(item)
         if APPROVED in sc.attachments(item):
             result["skipped"].append(number)
-            _row(number, "skip", "уже утверждён")
+            _row(number, "skip", "уже утверждён" if _alive(item) else "заказ отклонён")
         elif number in cancelled_numbers:
             result["skipped"].append(number)
             _row(number, "skip", "заказ отменён")

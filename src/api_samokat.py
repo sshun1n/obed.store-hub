@@ -188,9 +188,11 @@ def _doc(row) -> Optional[Dict]:
     if row is None:
         return None
     kinds = set((row.attachments or "").split(","))
+    rejected = row.kind == "sm_order" and samokat_saby.rejected(row.state, kinds)
     return {"id": row.saby_id, "number": row.number, "state": row.state, "link": row.link,
             "amount": _money(row.amount) if row.amount is not None else None,
-            "approved": "ПодтверждениеЗаказа" in kinds, "upd": "УпдСчфДоп" in kinds}
+            "approved": "ПодтверждениеЗаказа" in kinds and not rejected, "rejected": rejected,
+            "upd": "УпдСчфДоп" in kinds}
 
 
 def _draft(state: Optional[str]) -> bool:
